@@ -1,5 +1,5 @@
 name: CircuitTwin tests
-description: Run CircuitTwin test suites on every push, publish JUnit and JSON reports, and fail the job when a case fails.
+description: Run CircuitTwin test suites and test matrices on every push, publish JUnit, SARIF and JSON reports, and fail the job when a case fails.
 author: CircuitTwin
 branding:
   icon: check-circle
@@ -7,8 +7,13 @@ branding:
 
 inputs:
   suite:
-    description: Suite file to run, or several files one per line. Firmware paths in a suite are relative to the suite file.
-    required: true
+    description: Suite file to run, or several files one per line. Firmware paths in a suite are relative to the suite file. Give this, matrix, or both.
+    required: false
+    default: ''
+  matrix:
+    description: Test-matrix file (ct.test-matrix/1) to run, or several one per line. Each cell runs once per distinct input on the server; the results directory gets junit.xml, report.sarif, report.json and evidence.json per matrix.
+    required: false
+    default: ''
   token:
     description: CircuitTwin access token (ctk_...) with the runs and suites scopes. Store it as a repository secret.
     required: true
@@ -16,18 +21,22 @@ inputs:
     description: CircuitTwin server origin.
     required: false
     default: https://app.circuittwin.ai
+  ct-release:
+    description: Optional release id from the official CircuitTwin CLI downloads (for example 0.1.0-287d49a4a6b9). When ct-url and ct-path are empty, blank installs the latest published release from https://circuittwindownloads.blob.core.windows.net/cli/latest/manifest.json.
+    required: false
+    default: ''
   ct-version:
     description: Version the installed ct must report. The job fails on any other version.
     required: false
-    default: '0.1.0'
+    default: ''
   ct-url:
-    description: https URL of the pinned ct Linux x86-64 download (a .tar.gz holding ct, or the binary).
+    description: Optional https URL of a pinned ct Linux archive (.tar.gz holding ct, or the binary). Overrides the official downloads manifest.
     required: false
-    default: 'https://circuittwindownloads.blob.core.windows.net/cli/releases/0.1.0-b138e57177ac/ct-0.1.0-x86_64-unknown-linux-gnu.tar.gz'
+    default: ''
   ct-sha256:
-    description: SHA-256 of the ct download. The job refuses a download that does not match.
+    description: SHA-256 of the ct download. Required with ct-url; optional with ct-release or latest (verified against the release manifest either way).
     required: false
-    default: '336c50c29130bca0352a4d226455e431b9814096e17d87a58d39da62cd0b7734'
+    default: ''
   ct-path:
     description: Use this already-installed ct instead of downloading one (a self-hosted runner image, or a build from the same job).
     required: false
@@ -35,11 +44,7 @@ inputs:
   cosign-public-key:
     description: Release public key (PEM text). When set, the ct download must also carry a valid cosign signature bundle.
     required: false
-    default: |
-      -----BEGIN PUBLIC KEY-----
-      MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEFDJHAM/d8TlXer8Y3r8uKSwUYupH
-      dd7DUAr9xr1BbCLyszGa+F17+UWu0CRon3OYA2J6JQmBNGd9ZNOcuCq2vw==
-      -----END PUBLIC KEY-----
+    default: ''
   ct-signature-url:
     description: URL of the cosign bundle of the ct download. Default is ct-url with .sigstore.json appended.
     required: false
@@ -53,13 +58,25 @@ inputs:
     required: false
     default: '1800'
   comment-on-pr:
-    description: Post (and update) one summary comment on the pull request. Needs pull-requests write permission.
+    description: Post one review on the pull request with the report (event COMMENT, never an approval), replacing the one the previous run posted. Needs pull-requests write permission. Not posted for pull requests from forks.
     required: false
     default: 'false'
   github-token:
-    description: Token used only for the pull request comment.
+    description: Token used only for the pull request review.
     required: false
     default: ${{ github.token }}
+  baseline:
+    description: What to compare each suite with. auto (the default) compares a pull request with the newest completed suite on its base branch (latest-on-ref:BASE) and does not compare other events; none never compares; or give a suite id or latest-on-ref:REF. Run the suite on pushes to the base branch so there is a baseline. A baseline that cannot be found is skipped with a note.
+    required: false
+    default: auto
+  ref:
+    description: Git ref recorded on each submitted suite, which later runs can name as latest-on-ref. Empty uses the ref name of the workflow run.
+    required: false
+    default: ''
+  skip-forks:
+    description: Skip pull requests from forks (their workflows have no secrets) with a notice instead of failing on the missing token. Set false to run and fail.
+    required: false
+    default: 'true'
   results-dir:
     description: Directory for the JUnit XML, JSON report and summary of each suite.
     required: false
@@ -72,28 +89,64 @@ inputs:
     description: Name of the uploaded artifact.
     required: false
     default: circuittwin-test-results
+  unmodelled-policy:
+    description: Optional. allow or behavioural lists the accesses the twin does not model (top 10) in the summary and comment; strict also fails the job when any is listed. Empty lists them without a gate. The verdict policy of each case is set in the suite's limits.unmodelled.
+    required: false
+    default: ''
+  coverage-format:
+    description: Optional. lcov or cobertura runs `ct compliance coverage` on each matrix result, uploads the files with the results and shows the line percentage. Empty skips coverage.
+    required: false
+    default: ''
 
 outputs:
   result:
-    description: passed, failed (a case did not pass) or error (the suite could not run).
-    value: ${{ steps.run.outputs.result }}
+    description: passed, failed (a case did not pass or regressed), error (the suite could not run) or skipped (a pull request from a fork).
+    value: ${{ steps.gate.outputs.skip == 'true' && 'skipped' || steps.run.outputs.result }}
   exit-code:
     description: 0 every case passed, 1 a case did not pass, 2 invalid suite or credentials, 3 service error or timeout.
-    value: ${{ steps.run.outputs.exit-code }}
+    value: ${{ steps.gate.outputs.skip == 'true' && '0' || steps.run.outputs.exit-code }}
   results-dir:
     description: Directory holding the results.
     value: ${{ steps.run.outputs.results-dir }}
   suite-url:
     description: Link to the last suite run in the CircuitTwin app.
     value: ${{ steps.run.outputs.suite-url }}
+  coverage-percent:
+    description: Line coverage percentage when coverage-format is set and data exists, else empty.
+    value: ${{ steps.extras.outputs.coverage-percent }}
+  unmodelled-accesses:
+    description: Number of distinct unmodelled register or address entries found in the reports.
+    value: ${{ steps.extras.outputs.unmodelled-accesses }}
+  regressions:
+    description: Number of cases that passed in the baseline and do not pass now (needs jq; 0 when there is no baseline).
+    value: ${{ steps.run.outputs.regressions }}
 
 runs:
   using: composite
   steps:
+    - name: Check the pull request
+      id: gate
+      shell: bash
+      env:
+        SKIP_FORKS: ${{ inputs.skip-forks }}
+        EVENT_NAME: ${{ github.event_name }}
+        PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+      run: |
+        # A pull request from a fork gets no repository secrets, so the suite cannot sign in: skip it.
+        if [ "$SKIP_FORKS" = true ] && [ "$EVENT_NAME" = pull_request ] && [ -n "$PR_HEAD_REPO" ] && [ "$PR_HEAD_REPO" != "$GITHUB_REPOSITORY" ]; then
+          echo "::notice::CircuitTwin: this pull request comes from a fork ($PR_HEAD_REPO). Repository secrets are not available to it, so the CircuitTwin tests were skipped."
+          printf '### CircuitTwin tests skipped\n\nThis pull request comes from a fork (`%s`), and workflows on fork pull requests have no access to the repository secrets the CircuitTwin token is stored in. The tests run when a maintainer pushes the branch to this repository.\n' "$PR_HEAD_REPO" >>"$GITHUB_STEP_SUMMARY"
+          echo "skip=true" >>"$GITHUB_OUTPUT"
+        else
+          echo "skip=false" >>"$GITHUB_OUTPUT"
+        fi
+
     - name: Install ct
+      if: ${{ steps.gate.outputs.skip != 'true' }}
       shell: bash
       env:
         CT_PATH: ${{ inputs.ct-path }}
+        CT_RELEASE: ${{ inputs.ct-release }}
         CT_URL: ${{ inputs.ct-url }}
         CT_SHA256: ${{ inputs.ct-sha256 }}
         CT_VERSION: ${{ inputs.ct-version }}
@@ -104,16 +157,29 @@ runs:
 
     - name: Run CircuitTwin suites
       id: run
+      if: ${{ steps.gate.outputs.skip != 'true' }}
       shell: bash
       env:
         CT_SUITES: ${{ inputs.suite }}
+        CT_MATRICES: ${{ inputs.matrix }}
         CT_SERVER: ${{ inputs.server }}
         CT_TOKEN: ${{ inputs.token }}
         CT_TIMEOUT_SECONDS: ${{ inputs.timeout-seconds }}
         CT_RESULTS_DIR: ${{ inputs.results-dir }}
+        CT_REF: ${{ inputs.ref }}
+        BASELINE_INPUT: ${{ inputs.baseline }}
+        EVENT_NAME: ${{ github.event_name }}
+        BASE_REF: ${{ github.base_ref }}
       run: |
         # The token never appears on a command line; keep it out of the log if a caller passed a plain value.
         echo "::add-mask::$CT_TOKEN"
+        # Regressions are measured against the newest completed suite on the pull request's base branch.
+        baseline="$BASELINE_INPUT"
+        case "$baseline" in
+          auto) if [ "$EVENT_NAME" = pull_request ] && [ -n "$BASE_REF" ]; then baseline="latest-on-ref:$BASE_REF"; else baseline=''; fi ;;
+          none) baseline='' ;;
+        esac
+        export CT_BASELINE="$baseline"
         export CT_SUMMARY_FILE="$GITHUB_STEP_SUMMARY" CT_OUTPUT_FILE="$GITHUB_OUTPUT"
         # Keep going after a failing case so the results are uploaded and the comment is posted.
         code=0
@@ -123,30 +189,59 @@ runs:
         fi
         exit 0
 
+    - name: Summarize unmodelled accesses, coverage and timing
+      id: extras
+      if: ${{ always() && steps.gate.outputs.skip != 'true' }}
+      shell: bash
+      env:
+        CT_RESULTS_DIR: ${{ inputs.results-dir }}
+        CT_UNMODELLED_POLICY: ${{ inputs.unmodelled-policy }}
+        CT_COVERAGE_FORMAT: ${{ inputs.coverage-format }}
+      run: |
+        export CT_SUMMARY_FILE="$GITHUB_STEP_SUMMARY" CT_OUTPUT_FILE="$GITHUB_OUTPUT"
+        code=0
+        sh "$GITHUB_ACTION_PATH/scripts/report-extras.sh" || code=$?
+        if [ "$code" = 2 ]; then exit 2; fi
+        exit 0
+
+    - name: Annotate the cases that did not pass
+      if: ${{ always() && steps.gate.outputs.skip != 'true' }}
+      shell: bash
+      env:
+        CT_RESULTS_DIR: ${{ inputs.results-dir }}
+      run: sh "$GITHUB_ACTION_PATH/scripts/annotate.sh"
+
     - name: Upload results
-      if: ${{ always() && inputs.upload-artifacts == 'true' }}
+      if: ${{ always() && inputs.upload-artifacts == 'true' && steps.gate.outputs.skip != 'true' }}
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
       with:
         name: ${{ inputs.artifact-name }}
         path: ${{ inputs.results-dir }}
         if-no-files-found: ignore
 
-    - name: Comment on the pull request
-      if: ${{ always() && inputs.comment-on-pr == 'true' && github.event_name == 'pull_request' }}
+    - name: Post the pull request review
+      if: ${{ always() && inputs.comment-on-pr == 'true' && github.event_name == 'pull_request' && steps.gate.outputs.skip != 'true' }}
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
+        PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        COMMIT_SHA: ${{ github.event.pull_request.head.sha }}
         SUMMARY_FILE: ${{ inputs.results-dir }}/summary.md
-      run: sh "$GITHUB_ACTION_PATH/scripts/comment-pr.sh"
+      run: sh "$GITHUB_ACTION_PATH/scripts/review-pr.sh"
 
     - name: Fail when tests did not pass
-      if: ${{ always() }}
+      if: ${{ always() && steps.gate.outputs.skip != 'true' }}
       shell: bash
       env:
         EXIT_CODE: ${{ steps.run.outputs.exit-code }}
         RESULT: ${{ steps.run.outputs.result }}
+        GATE: ${{ steps.extras.outputs.unmodelled-gate }}
       run: |
+        if [ "${GATE:-0}" = "1" ] && [ "${EXIT_CODE:-3}" = "0" ]; then
+          echo "::error::CircuitTwin unmodelled-policy strict: the results list unmodelled accesses; see the job summary."
+          exit 1
+        fi
         if [ "${EXIT_CODE:-3}" != "0" ]; then
           echo "::error::CircuitTwin tests ${RESULT:-error} (exit code ${EXIT_CODE:-3}); see the job summary and the uploaded results."
           exit "${EXIT_CODE:-3}"

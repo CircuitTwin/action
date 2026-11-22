@@ -16,8 +16,8 @@ jobs:
         shell: sh
         env:
           CT_VERSION: '0.1.0'
-          CT_URL: https://circuittwindownloads.blob.core.windows.net/cli/releases/0.1.0-b138e57177ac/ct-0.1.0-x86_64-unknown-linux-gnu.tar.gz
-          CT_SHA256: 336c50c29130bca0352a4d226455e431b9814096e17d87a58d39da62cd0b7734
+          CT_RELEASE: '0.1.0-176c4df5ec5b'
+          CT_SHA256: 87945003b646ddaadcc1f90593afe0cc065277672df7e4efbd299d3503f267d8
           CT_COSIGN_PUBLIC_KEY: |
             -----BEGIN PUBLIC KEY-----
             MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEFDJHAM/d8TlXer8Y3r8uKSwUYupH
