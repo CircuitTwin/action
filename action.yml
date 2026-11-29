@@ -1,5 +1,5 @@
 name: CircuitTwin tests
-description: Run CircuitTwin test suites and test matrices on every push, publish JUnit, SARIF and JSON reports, and fail the job when a case fails.
+description: Run firmware test suites and fault matrices on digital twins of your board, with JUnit, SARIF and JSON reports.
 author: CircuitTwin
 branding:
   icon: check-circle
