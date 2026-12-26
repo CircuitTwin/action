@@ -1,0 +1,38 @@
+# Example CircuitTwin test matrix for CI (schema ct.test-matrix/1). Copy it to
+# ct/power-monitor.matrix.yaml in your repository.
+#
+# Two firmware versions on one board, each without a fault and with a sensor that is stuck: four
+# cells. Firmware paths are relative to this file. The board needs an INA226 named `ina226`;
+# `ct sample seed` creates this one in your workspace. To run on the runner (`run-mode: local`),
+# name a board file instead: `path: BOARD.board.json`.
+schemaVersion: ct.test-matrix/1
+id: power-monitor
+name: Power monitor
+coverage: true # for the input coverage-format; build the firmware with -g
+firmware:
+  - name: released
+    images:
+      nucleo-f767zi: { path: ../build/firmware-released.elf }
+  - name: new
+    images:
+      nucleo-f767zi: { path: ../build/firmware.elf }
+boards:
+  - { name: nucleo-f767zi, id: sample-nucleo-f767zi-ina226 }
+# A 12 V supply with 5 mV of measurement noise.
+inputs:
+  - { device: ina226, port: voltage.bus_voltage, value: 12.0, periodNs: 10000000, noiseSigma: 0.005 }
+seeds: [1]
+limits: { maxVirtualTimeNs: 1000000000, maxWallMs: 600000 }
+# Every cell: no fault exception, and the firmware reaches its last line.
+assertions:
+  - { kind: no_fault }
+  - { kind: until, marker: "PM-DONE" }
+faults:
+  - name: nominal
+    assertions:
+      - { kind: uart_contains, text: "PM-DONE status=ok" }
+  - name: sensor-stuck
+    faults:
+      - { kind: sensor_stuck, device: ina226, port: voltage.bus_voltage, value: 12.0 }
+    assertions:
+      - { kind: uart_contains, text: "PM-STUCK" }

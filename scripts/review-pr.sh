@@ -20,6 +20,10 @@
 # dismissed); when the edit is refused it is minimized as outdated instead. A failure here never
 # changes the test verdict: it is reported as a warning.
 set -eu
+# A native jq.exe ends its lines with CR LF unless it gets -b (Windows runners).
+case "$(uname -s)" in
+  MINGW* | MSYS* | CYGWIN*) if command -v jq >/dev/null 2>&1; then jq() { command jq -b "$@"; }; fi ;;
+esac
 
 marker='<!-- circuittwin-ci-report -->'
 superseded='<!-- circuittwin-ci-report-superseded -->'

@@ -1,9 +1,13 @@
-# Example CircuitTwin test suite for CI (schema ct.test-suite/1).
+# Example CircuitTwin test suite for CI (schema ct.test-suite/1). Copy it to ct/suite.yaml in your
+# repository.
 #
 # Firmware paths are relative to this file; `ct` uploads each image (reused by its SHA-256
 # when the workspace already holds it) and runs every case on the board named here.
-# The board must exist in the workspace the access token belongs to; boards are created in
-# the CircuitTwin app or with `ct cloud board`.
+# The board must exist in the workspace the access token belongs to; boards are created in the
+# CircuitTwin app or with
+# `ct cloud board new --id sample-nucleo-f767zi --name "Nucleo F767ZI" --mcu nucleo-f767zi`.
+# To run the suite on your own computer or on the runner (`ct test run`, `run-mode: local`), name the
+# built-in board instead: `id: nucleo-f767zi`.
 schemaVersion: ct.test-suite/1
 id: firmware-smoke
 name: Firmware smoke test
@@ -17,7 +21,7 @@ cases:
   - id: boots
     name: Firmware boots and the timer interrupt fires
     firmware:
-      path: ../../build/firmware.elf
+      path: ../build/firmware.elf
       name: firmware
     assertions:
       - kind: marker

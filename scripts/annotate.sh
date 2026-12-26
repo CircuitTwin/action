@@ -12,12 +12,18 @@
 # counted in a notice. Never fails the step.
 set -eu
 set -f
+# A native jq.exe ends its lines with CR LF unless it gets -b (Windows runners).
+case "$(uname -s)" in
+  MINGW* | MSYS* | CYGWIN*) if command -v jq >/dev/null 2>&1; then jq() { command jq -b "$@"; }; fi ;;
+esac
 
 results="${CT_RESULTS_DIR:-circuittwin-results}"
 command -v jq >/dev/null 2>&1 || {
   printf 'circuittwin: jq is not installed; no annotations were written\n' >&2
   exit 0
 }
+# The run stopped before it wrote any results (for example without a token); its own step says why.
+[ -d "$results" ] || exit 0
 
 # Workflow-command escaping: a property also escapes : and , ; the message does not.
 msg() { printf '%s' "$1" | sed -e 's/%/%25/g' -e 's/\r/%0D/g'; }
@@ -55,7 +61,7 @@ for dir in $(find "$results" -mindepth 1 -maxdepth 1 -type d | sort); do
        ((.error // (if .verdict == "inconclusive" then .verdictNote.reason else null end)
          // ([.assertions[]? | select(.passed == false) | .message] | first)
          // "the case did not pass") | tostring | gsub("[\r\n\t]+"; " ") | .[:500])]
-    | @tsv' "$dir/report.json" >>"$list" 2>/dev/null || true
+    | join("\t")' "$dir/report.json" >>"$list" 2>/dev/null || true
 done
 
 printed=0

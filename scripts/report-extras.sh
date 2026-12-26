@@ -9,7 +9,9 @@
 #                          behavioural: same as allow (the server already applied its policy to each
 #                          verdict). strict: the job also fails when any access is listed.
 #   CT_COVERAGE_FORMAT     Empty (default): no coverage. lcov or cobertura: run
-#                          `ct compliance coverage` on each matrix result directory.
+#                          `ct compliance coverage` on each matrix result directory. The matrix
+#                          file must have `coverage: true`.
+#   CT_SERVER, CT_TOKEN    The sign-in `ct compliance coverage` checks (or an installed licence).
 #   CT_SUMMARY_FILE        File the sections are appended to (a job summary). Optional.
 #   CT_OUTPUT_FILE         File `name=value` outputs are appended to (GITHUB_OUTPUT). Optional.
 #
@@ -19,12 +21,18 @@
 # export is a warning, never a failure. The verdict of the run itself is not changed here.
 set -eu
 set -f
+# A native jq.exe ends its lines with CR LF unless it gets -b (Windows runners).
+case "$(uname -s)" in
+  MINGW* | MSYS* | CYGWIN*) if command -v jq >/dev/null 2>&1; then jq() { command jq -b "$@"; }; fi ;;
+esac
 
 results="${CT_RESULTS_DIR:-circuittwin-results}"
 policy="${CT_UNMODELLED_POLICY:-}"
 cov="${CT_COVERAGE_FORMAT:-}"
 summary="$results/summary.md"
 extras="$results/extras.md"
+# The run stopped before it wrote any results (for example without a token); its own step says why.
+[ -d "$results" ] || exit 0
 : >"$extras"
 gate=0
 accesses=0
@@ -144,38 +152,54 @@ fi
 
 # Coverage: export from each matrix result and report the line percentage.
 if [ -n "$cov" ]; then
-  if ! command -v ct >/dev/null 2>&1; then
+  ct_cov_bin=''
+  if [ -n "${CT_BIN:-}" ] && [ -x "$CT_BIN" ]; then
+    ct_cov_bin="$CT_BIN"
+  elif command -v ct >/dev/null 2>&1; then
+    ct_cov_bin=$(command -v ct)
+  elif command -v ct.exe >/dev/null 2>&1; then
+    ct_cov_bin=$(command -v ct.exe)
+  fi
+  if [ -z "$ct_cov_bin" ]; then
     warn "ct is not installed; coverage was skipped"
   else
     ext=info
     if [ "$cov" = cobertura ]; then ext=xml; fi
+    exported=0
     lines_found=0
     lines_hit=0
-    rates=''
     for dir in $(find "$results" -mindepth 1 -maxdepth 1 -type d | sort); do
       [ -f "$dir/evidence.json" ] || continue
-      # One image writes the file; several write coverage-<label>.<ext> inside a directory of this name.
       file="$dir/coverage.$ext"
-      if ! ct compliance coverage --matrix-out "$dir" --format "$cov" --out "$file" >"$dir/coverage.log" 2>&1; then
+      set -- --matrix-out "$dir"
+      if [ ! -f "$dir/executed-code.json" ] && [ -s "$dir/matrix-id.txt" ]; then set -- --cloud "$(cat "$dir/matrix-id.txt")"; fi
+      if ! "$ct_cov_bin" compliance coverage "$@" --format "$cov" --out "$file" >"$dir/coverage.log" 2>&1; then
         warn "coverage export failed for $dir (see coverage.log)"
+        continue
+      fi
+      exported=1
+      # One image writes the file; several write coverage-<label>.<ext> into a folder of that name. The
+      # folder gets a name of its own, because GitLab fails a job whose coverage pattern matches a folder.
+      if [ -d "$file" ]; then
+        rm -rf "$dir/coverage"
+        mv "$file" "$dir/coverage"
       fi
     done
     for f in $(find "$results" -type f -name "coverage*.$ext" | sort); do
       if [ "$cov" = lcov ]; then
         counts=$(awk -F: '/^LF:/ {f += $2} /^LH:/ {h += $2} END {printf "%d %d", f, h}' "$f")
-        lines_found=$((lines_found + ${counts% *}))
-        lines_hit=$((lines_hit + ${counts#* }))
       else
-        rate=$(sed -n 's/.*<coverage[^>]* line-rate="\([0-9.]*\)".*/\1/p' "$f" | head -n 1)
-        if [ -n "$rate" ]; then rates="$rates$rate$nl"; fi
+        counts=$(sed -n 's/.*<coverage[^>]* lines-covered="\([0-9]*\)" lines-valid="\([0-9]*\)".*/\2 \1/p' "$f" | head -n 1)
       fi
+      [ -n "$counts" ] || continue
+      lines_found=$((lines_found + ${counts% *}))
+      lines_hit=$((lines_hit + ${counts#* }))
     done
-    if [ "$cov" = lcov ] && [ "$lines_found" -gt 0 ]; then
+    if [ "$lines_found" -gt 0 ]; then
       percent=$(awk -v h="$lines_hit" -v f="$lines_found" 'BEGIN {printf "%.1f", 100 * h / f}')
-      printf '#### Coverage\n\nObject-code line coverage: **%s%%** (%s of %s lines, lcov; provisional). \n\n' "$percent" "$lines_hit" "$lines_found" >>"$extras"
-    elif [ -n "$rates" ]; then
-      percent=$(printf '%s' "$rates" | awk '{s += $1; n++} END {printf "%.1f", 100 * s / n}')
-      printf '#### Coverage\n\nObject-code line coverage: **%s%%** (mean of %s Cobertura reports; provisional).\n\n' "$percent" "$(printf '%s' "$rates" | wc -l | tr -d ' ')" >>"$extras"
+      printf '#### Coverage\n\nObject-code line coverage: **%s%%** (%s of %s lines; provisional).\n\n' "$percent" "$lines_hit" "$lines_found" >>"$extras"
+    elif [ "$exported" = 1 ]; then
+      printf '#### Coverage\n\nNo line coverage: the firmware has no line tables. Build it with `-g`.\n\n' >>"$extras"
     fi
   fi
 fi

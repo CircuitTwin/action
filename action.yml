@@ -1,4 +1,5 @@
 name: CircuitTwin tests
+# The GitHub Marketplace refuses a description of 125 characters or more.
 description: Run firmware test suites and fault matrices on digital twins of your board, with JUnit, SARIF and JSON reports.
 author: CircuitTwin
 branding:
@@ -11,18 +12,35 @@ inputs:
     required: false
     default: ''
   matrix:
-    description: Test-matrix file (ct.test-matrix/1) to run, or several one per line. Each cell runs once per distinct input on the server; the results directory gets junit.xml, report.sarif, report.json and evidence.json per matrix.
+    description: Test-matrix or fault-matrix file (ct.test-matrix/1) to run, or several one per line. Writes junit.xml, report.sarif, report.json, evidence.json, and summary.md per matrix.
     required: false
     default: ''
   token:
-    description: CircuitTwin access token (ctk_...) with the runs and suites scopes. Store it as a repository secret.
-    required: true
+    description: CircuitTwin access token (ctk_...) with runs and suites scopes. Store as a repository secret. Required for cloud runs; optional when offline-licence or run-mode=local is used.
+    required: false
+    default: ''
+  offline-licence:
+    description: Optional path to a signed offline licence file (licence.json) or raw licence JSON from a secret (`ct licence install`) for local/air-gapped execution.
+    required: false
+    default: ''
+  catalog-bundle:
+    description: Optional `.ctbundle` file of twins (`ct catalog bundle`) installed before running offline/local verification.
+    required: false
+    default: ''
+  catalog-bundle-sha256:
+    description: Optional. The digest `ct catalog bundle` printed for this bundle; any other bundle is refused.
+    required: false
+    default: ''
+  run-mode:
+    description: Execution mode (`auto`, `cloud`, or `local`). `auto` runs on the server when token is set, otherwise locally when an offline licence is installed or passed.
+    required: false
+    default: 'auto'
   server:
     description: CircuitTwin server origin.
     required: false
     default: https://app.circuittwin.ai
   ct-release:
-    description: Optional release id from the official CircuitTwin CLI downloads (for example 0.1.0-287d49a4a6b9). When ct-url and ct-path are empty, blank installs the latest published release from https://circuittwindownloads.blob.core.windows.net/cli/latest/manifest.json.
+    description: Optional release id from official CircuitTwin CLI downloads (for example 0.1.0-8dd594106316). Blank downloads from latest/manifest.json.
     required: false
     default: ''
   ct-version:
@@ -30,7 +48,7 @@ inputs:
     required: false
     default: ''
   ct-url:
-    description: Optional https URL of a pinned ct Linux archive (.tar.gz holding ct, or the binary). Overrides the official downloads manifest.
+    description: Optional https URL of a pinned ct archive (.tar.gz / .zip) or binary. Overrides the official downloads manifest.
     required: false
     default: ''
   ct-sha256:
@@ -38,7 +56,7 @@ inputs:
     required: false
     default: ''
   ct-path:
-    description: Use this already-installed ct instead of downloading one (a self-hosted runner image, or a build from the same job).
+    description: Use this already-installed ct instead of downloading one.
     required: false
     default: ''
   cosign-public-key:
@@ -53,12 +71,16 @@ inputs:
     description: Permit an http ct-url (a mirror on a private network). The checksum still applies.
     required: false
     default: 'false'
+  cache:
+    description: Cache the local twin catalog and local matrix cell results between workflow runs (`true` or `false`).
+    required: false
+    default: 'true'
   timeout-seconds:
-    description: How long to wait for each suite. When it runs out the suite's queued cases are cancelled and the job fails.
+    description: How long to wait for each cloud suite or matrix. When it runs out queued cases are cancelled and the job fails.
     required: false
     default: '1800'
   comment-on-pr:
-    description: Post one review on the pull request with the report (event COMMENT, never an approval), replacing the one the previous run posted. Needs pull-requests write permission. Not posted for pull requests from forks.
+    description: Post one review on the pull request with the report (event COMMENT, never an approval), replacing the previous run review. Needs pull-requests write permission.
     required: false
     default: 'false'
   github-token:
@@ -66,41 +88,49 @@ inputs:
     required: false
     default: ${{ github.token }}
   baseline:
-    description: What to compare each suite with. auto (the default) compares a pull request with the newest completed suite on its base branch (latest-on-ref:BASE) and does not compare other events; none never compares; or give a suite id or latest-on-ref:REF. Run the suite on pushes to the base branch so there is a baseline. A baseline that cannot be found is skipped with a note.
+    description: What to compare each suite with. auto compares a pull request with latest-on-ref:BASE on cloud; none never compares; or give a suite id, latest-on-ref:REF, or local report.json file.
     required: false
     default: auto
   ref:
-    description: Git ref recorded on each submitted suite, which later runs can name as latest-on-ref. Empty uses the ref name of the workflow run.
+    description: Git ref recorded on each submitted suite. Empty uses the ref name of the workflow run.
     required: false
     default: ''
   skip-forks:
-    description: Skip pull requests from forks (their workflows have no secrets) with a notice instead of failing on the missing token. Set false to run and fail.
+    description: Skip pull requests from forks (which have no secrets) with a notice instead of failing when no offline/local fallback is available.
     required: false
     default: 'true'
   results-dir:
-    description: Directory for the JUnit XML, JSON report and summary of each suite.
+    description: Directory for JUnit XML, SARIF, JSON reports, VCD waveforms, and Markdown summaries.
     required: false
     default: circuittwin-results
+  vcd-dir:
+    description: Optional directory of VCD waveform files (`*.vcd`) to bundle into `<results-dir>/vcd` and upload with results.
+    required: false
+    default: ''
   upload-artifacts:
-    description: Upload the results directory as a workflow artifact.
+    description: Upload the results directory (JUnit, SARIF, JSON, VCD waveforms) as a workflow artifact.
     required: false
     default: 'true'
+  upload-sarif:
+    description: 'Upload any generated report.sarif directly to GitHub Code Scanning (requires security-events: write permission).'
+    required: false
+    default: 'false'
   artifact-name:
     description: Name of the uploaded artifact.
     required: false
     default: circuittwin-test-results
   unmodelled-policy:
-    description: Optional. allow or behavioural lists the accesses the twin does not model (top 10) in the summary and comment; strict also fails the job when any is listed. Empty lists them without a gate. The verdict policy of each case is set in the suite's limits.unmodelled.
+    description: Optional. allow or behavioural lists unmodelled accesses (top 10) in summary and comment; strict fails the job when any is listed.
     required: false
     default: ''
   coverage-format:
-    description: Optional. lcov or cobertura runs `ct compliance coverage` on each matrix result, uploads the files with the results and shows the line percentage. Empty skips coverage.
+    description: Optional. lcov or cobertura runs `ct compliance coverage` on each matrix result (available on every plan).
     required: false
     default: ''
 
 outputs:
   result:
-    description: passed, failed (a case did not pass or regressed), error (the suite could not run) or skipped (a pull request from a fork).
+    description: passed, failed (a case did not pass or regressed), error (the suite could not run), or skipped (a pull request from a fork).
     value: ${{ steps.gate.outputs.skip == 'true' && 'skipped' || steps.run.outputs.result }}
   exit-code:
     description: 0 every case passed, 1 a case did not pass, 2 invalid suite or credentials, 3 service error or timeout.
@@ -111,6 +141,12 @@ outputs:
   suite-url:
     description: Link to the last suite run in the CircuitTwin app.
     value: ${{ steps.run.outputs.suite-url }}
+  sarif-file:
+    description: Path to the generated `report.sarif` file when a matrix ran, else empty.
+    value: ${{ steps.run.outputs.sarif-file }}
+  vcd-count:
+    description: Number of VCD waveform files collected in `<results-dir>/vcd`.
+    value: ${{ steps.run.outputs.vcd-count }}
   coverage-percent:
     description: Line coverage percentage when coverage-format is set and data exists, else empty.
     value: ${{ steps.extras.outputs.coverage-percent }}
@@ -118,7 +154,7 @@ outputs:
     description: Number of distinct unmodelled register or address entries found in the reports.
     value: ${{ steps.extras.outputs.unmodelled-accesses }}
   regressions:
-    description: Number of cases that passed in the baseline and do not pass now (needs jq; 0 when there is no baseline).
+    description: Number of cases that passed in the baseline and do not pass now.
     value: ${{ steps.run.outputs.regressions }}
 
 runs:
@@ -132,14 +168,26 @@ runs:
         EVENT_NAME: ${{ github.event_name }}
         PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
       run: |
-        # A pull request from a fork gets no repository secrets, so the suite cannot sign in: skip it.
         if [ "$SKIP_FORKS" = true ] && [ "$EVENT_NAME" = pull_request ] && [ -n "$PR_HEAD_REPO" ] && [ "$PR_HEAD_REPO" != "$GITHUB_REPOSITORY" ]; then
           echo "::notice::CircuitTwin: this pull request comes from a fork ($PR_HEAD_REPO). Repository secrets are not available to it, so the CircuitTwin tests were skipped."
-          printf '### CircuitTwin tests skipped\n\nThis pull request comes from a fork (`%s`), and workflows on fork pull requests have no access to the repository secrets the CircuitTwin token is stored in. The tests run when a maintainer pushes the branch to this repository.\n' "$PR_HEAD_REPO" >>"$GITHUB_STEP_SUMMARY"
+          printf '### CircuitTwin tests skipped\n\nThis pull request comes from a fork (`%s`), and workflows on fork pull requests have no access to repository secrets. Tests run once pushed to this repository.\n' "$PR_HEAD_REPO" >>"$GITHUB_STEP_SUMMARY"
           echo "skip=true" >>"$GITHUB_OUTPUT"
         else
           echo "skip=false" >>"$GITHUB_OUTPUT"
         fi
+
+    - name: Restore CircuitTwin catalog and matrix cache
+      if: ${{ inputs.cache == 'true' && steps.gate.outputs.skip != 'true' }}
+      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+      with:
+        path: |
+          ~/.cache/circuittwin/catalog
+          ~/AppData/Local/CircuitTwin/catalog
+          .ct-cache/matrix
+        key: circuittwin-${{ runner.os }}-${{ runner.arch }}-${{ inputs.ct-release || 'latest' }}-${{ hashFiles('**/suite*.yaml', '**/suite*.yml', '**/*.matrix.yaml', '**/*.matrix.yml', 'ct.toml') }}
+        restore-keys: |
+          circuittwin-${{ runner.os }}-${{ runner.arch }}-${{ inputs.ct-release || 'latest' }}-
+          circuittwin-${{ runner.os }}-${{ runner.arch }}-
 
     - name: Install ct
       if: ${{ steps.gate.outputs.skip != 'true' }}
@@ -162,18 +210,24 @@ runs:
       env:
         CT_SUITES: ${{ inputs.suite }}
         CT_MATRICES: ${{ inputs.matrix }}
+        CT_RUN_MODE: ${{ inputs.run-mode }}
         CT_SERVER: ${{ inputs.server }}
         CT_TOKEN: ${{ inputs.token }}
+        CT_OFFLINE_LICENCE: ${{ inputs.offline-licence }}
+        CT_CATALOG_BUNDLE: ${{ inputs.catalog-bundle }}
+        CT_CATALOG_BUNDLE_SHA256: ${{ inputs.catalog-bundle-sha256 }}
         CT_TIMEOUT_SECONDS: ${{ inputs.timeout-seconds }}
         CT_RESULTS_DIR: ${{ inputs.results-dir }}
+        CT_VCD_DIR: ${{ inputs.vcd-dir }}
         CT_REF: ${{ inputs.ref }}
         BASELINE_INPUT: ${{ inputs.baseline }}
         EVENT_NAME: ${{ github.event_name }}
         BASE_REF: ${{ github.base_ref }}
       run: |
-        # The token never appears on a command line; keep it out of the log if a caller passed a plain value.
-        echo "::add-mask::$CT_TOKEN"
-        # Regressions are measured against the newest completed suite on the pull request's base branch.
+        # A line break inside the value has to be escaped, or every line after the first is printed to the log.
+        mask() { printf '::add-mask::%s\n' "$(printf '%s' "$1" | sed -e 's/%/%25/g' -e 's/\r/%0D/g' | awk 'NR > 1 { printf "%%0A" } { printf "%s", $0 }')"; }
+        if [ -n "$CT_TOKEN" ]; then mask "$CT_TOKEN"; fi
+        if [ -n "$CT_OFFLINE_LICENCE" ] && [ ! -f "$CT_OFFLINE_LICENCE" ]; then mask "$CT_OFFLINE_LICENCE"; fi
         baseline="$BASELINE_INPUT"
         case "$baseline" in
           auto) if [ "$EVENT_NAME" = pull_request ] && [ -n "$BASE_REF" ]; then baseline="latest-on-ref:$BASE_REF"; else baseline=''; fi ;;
@@ -181,11 +235,10 @@ runs:
         esac
         export CT_BASELINE="$baseline"
         export CT_SUMMARY_FILE="$GITHUB_STEP_SUMMARY" CT_OUTPUT_FILE="$GITHUB_OUTPUT"
-        # Keep going after a failing case so the results are uploaded and the comment is posted.
         code=0
         sh "$GITHUB_ACTION_PATH/scripts/run-suites.sh" || code=$?
         if ! grep -q '^exit-code=' "$GITHUB_OUTPUT" 2>/dev/null; then
-          printf 'exit-code=%s\nresult=error\nresults-dir=%s\n' "$code" "$CT_RESULTS_DIR" >>"$GITHUB_OUTPUT"
+          printf 'exit-code=%s\nresult=error\nresults-dir=%s\nsarif-file=\nvcd-count=0\nregressions=0\n' "$code" "$CT_RESULTS_DIR" >>"$GITHUB_OUTPUT"
         fi
         exit 0
 
@@ -197,6 +250,9 @@ runs:
         CT_RESULTS_DIR: ${{ inputs.results-dir }}
         CT_UNMODELLED_POLICY: ${{ inputs.unmodelled-policy }}
         CT_COVERAGE_FORMAT: ${{ inputs.coverage-format }}
+        # `ct compliance coverage` checks the sign-in too.
+        CT_SERVER: ${{ inputs.server }}
+        CT_TOKEN: ${{ inputs.token }}
       run: |
         export CT_SUMMARY_FILE="$GITHUB_STEP_SUMMARY" CT_OUTPUT_FILE="$GITHUB_OUTPUT"
         code=0
@@ -211,9 +267,15 @@ runs:
         CT_RESULTS_DIR: ${{ inputs.results-dir }}
       run: sh "$GITHUB_ACTION_PATH/scripts/annotate.sh"
 
+    - name: Upload SARIF report to code scanning
+      if: ${{ always() && inputs.upload-sarif == 'true' && steps.run.outputs.sarif-file != '' && steps.gate.outputs.skip != 'true' }}
+      uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+      with:
+        sarif_file: ${{ steps.run.outputs.sarif-file }}
+
     - name: Upload results
       if: ${{ always() && inputs.upload-artifacts == 'true' && steps.gate.outputs.skip != 'true' }}
-      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: ${{ inputs.artifact-name }}
         path: ${{ inputs.results-dir }}
